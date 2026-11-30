@@ -51,6 +51,18 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 
+def _print_progress(current: int, total: int, label: str = "", bar_width: int = 30) -> None:
+    """Toont een compacte voortgangsbalk in de terminal zonder externe packages."""
+    if total <= 0:
+        return
+    ratio = min(max(current / total, 0.0), 1.0)
+    filled = int(round(bar_width * ratio))
+    bar = "█" * filled + "░" * (bar_width - filled)
+    pct = int(round(ratio * 100))
+    end_char = "\n" if current >= total else ""
+    print(f"\rVoortgang: [{bar}] {pct:3d}% ({current}/{total}) | {label:<42s}", end=end_char, flush=True)
+
+
 # =============================================================================
 # 1. CENTRAAL CONFIGURATIEBLOK (PAS ALLEEN HIER PARAMETERS AAN)
 # =============================================================================
@@ -1398,6 +1410,7 @@ def run_task6_flexibility(
     cfg: dict,
     task3_res: dict,
     demand_base_10: dict[str, np.ndarray],
+    progress_cb=None,
 ) -> dict:
     """Voert de volledige rekenanalyse voor Taak 6 uit."""
     flex_cfg = cfg["flexibility"]
@@ -1414,6 +1427,8 @@ def run_task6_flexibility(
         k1_ref = round(k1_ref, rd)
         k2_ref = round(k2_ref, rd)
 
+    if progress_cb:
+        progress_cb("Taak 6: basisoptimalisatie dedicated/flexibel")
     demand_mc_corr = generate_correlated_demand_paths(
         cfg, n_paths=sim_cfg["n_paths_mc_check"], rho=rho_base, seed_offset=sim_cfg["seed_offset_mc"]
     )
@@ -1452,6 +1467,8 @@ def run_task6_flexibility(
     premium_rows = []
     max_prem_pct = 0.0
     for prem in flex_cfg["premium_grid"]:
+        if progress_cb:
+            progress_cb(f"Taak 6: meerprijs +{prem * 100:.0f}%")
         c_f = c_ded * (1.0 + prem)
         res_p = optimize_capacity_mix(
             cfg, c_flex=c_f, demand=demand_mc_corr, k1_ref=k1_ref, k2_ref=k2_ref, allow_flex=True
@@ -1486,6 +1503,8 @@ def run_task6_flexibility(
     # Gevoeligheid correlatie (rho)
     rho_rows = []
     for r_val in flex_cfg["rho_sensitivity"]:
+        if progress_cb:
+            progress_cb(f"Taak 6: correlatie rho={r_val:.2f}")
         d_r = generate_correlated_demand_paths(
             cfg, n_paths=sim_cfg["n_paths_mc_check"], rho=r_val, seed_offset=sim_cfg["seed_offset_mc"]
         )
@@ -1654,17 +1673,36 @@ def export_master_excel(
 # =============================================================================
 # 8. HOOFDPROGRAMMA
 # =============================================================================
-def run_all(cfg: dict, generate_files: bool = True) -> dict:
+def run_all(cfg: dict, generate_files: bool = True, show_progress: bool = True) -> dict:
     """Voert de volledige rekenpijplijn (Taken 2 t.e.m. 7) uit op basis van `cfg`."""
+    total_steps = (
+        5
+        + len(cfg["flexibility"]["premium_grid"])
+        + len(cfg["flexibility"]["rho_sensitivity"])
+        + (1 if generate_files else 0)
+    )
+    step = 0
+
+    def advance(label: str) -> None:
+        nonlocal step
+        step += 1
+        if show_progress:
+            _print_progress(step, total_steps, label)
+
     df_params = build_parameters_table(cfg)
+    advance("Taak 2: DEA Benchmarking")
     t2 = run_task2_dea(cfg)
+    advance("Taak 3: Capaciteit dimensioneren")
     t3 = run_task3_sizing(cfg)
+    advance("Taak 4: Timing & Waarde van Wachten")
     t4 = run_task4_timing(cfg, t3)
+    advance("Taak 5: Monte Carlo-simulatie")
     t5 = run_task5_simulation(cfg, t4["policies"])
-    t6 = run_task6_flexibility(cfg, t3, t5["demand_base_10"])
+    t6 = run_task6_flexibility(cfg, t3, t5["demand_base_10"], progress_cb=advance)
     df_t7 = build_task7_comparison(t6)
 
     if generate_files:
+        advance("Grafieken & Excel exporteren")
         plot_dea_efficiency(t2["df_scores"], cfg["dea"]["focus_company_prefix"], cfg["outputs"]["plot_dea"])
         plot_timing_capacity(cfg, t3, t4, cfg["outputs"]["plot_timing"])
         plot_demand_paths(
